@@ -54,8 +54,8 @@ function Checkout() {
 
   useEffect(() => {
     void getMadaKey()
-      .then((r) => setPk(r.pk || merchant.moyasarKey))
-      .catch(() => setPk(merchant.moyasarKey));
+      .then((r) => setPk(r.enabled ? r.pk || merchant.moyasarKey : ""))
+      .catch(() => setPk(""));
   }, [merchant.moyasarKey]);
 
   function buildMessage(id: string) {
