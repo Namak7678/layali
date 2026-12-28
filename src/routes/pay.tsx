@@ -2,8 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { toHalala } from "@/lib/moyasar";
-import { confirmMadaPayment, listOrders } from "@/lib/ops-server";
+import { confirmMadaPayment } from "@/lib/ops-server";
 import { useShop } from "@/lib/shop";
 
 export const Route = createFileRoute("/pay")({ component: PayReturn });
@@ -17,21 +16,16 @@ function PayReturn() {
     const q = new URLSearchParams(window.location.search);
     const order = q.get("order") ?? "";
     const paymentId = q.get("id") ?? "";
+    const amount = Number(q.get("amount") ?? "");
     setOrderId(order);
-    if (!order || !paymentId) {
+    if (!order || !paymentId || !Number.isSafeInteger(amount) || amount < 100) {
       setState("fail");
       return;
     }
     void (async () => {
       try {
-        const orders = await listOrders();
-        const found = orders.find((o) => o.id === order);
-        if (!found) {
-          setState("fail");
-          return;
-        }
         const res = await confirmMadaPayment({
-          data: { orderId: order, paymentId, amount: toHalala(found.total) },
+          data: { orderId: order, paymentId, amount },
         });
         setState(res.ok ? "ok" : "fail");
       } catch {
