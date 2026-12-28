@@ -498,6 +498,7 @@ export const updateOrder = createServerFn({ method: "POST" })
         where ${status} = 'cancelled'
           and co.status not in ('cancelled', 'shipped', 'delivered')
           and co.paid = false
+          and ${paid} = false
           and s.sku = r.sku
         returning s.sku
       )
