@@ -459,22 +459,56 @@ export const updateOrder = createServerFn({ method: "POST" })
         ? courierRate(carrier, current.city)
         : Number(current.shipping_cost) || 0;
 
-    await sql`
-      update ops_orders
-      set status = ${status},
+    const updated = await sql<{ id: string; restocked: number }>`
+      with order_lock as materialized (
+        select pg_advisory_xact_lock(hashtext(${data.id})::bigint)
+      ),
+      current_order as materialized (
+        select status, paid, items
+        from ops_orders, order_lock
+        where id = ${data.id}
+        for update
+      ),
+      requested as materialized (
+        select
+          (line->>'slug') || ':' || (line->>'sizeId') as sku,
+          sum((line->>'qty')::int)::int as qty
+        from current_order,
+          lateral jsonb_array_elements(current_order.items::jsonb) as lines(line)
+        group by 1
+      ),
+      changed as (
+        update ops_orders
+        set
+          status = ${status},
           carrier = ${carrier},
           tracking = ${tracking},
           telegram_sent = ${telegramSent},
           paid = ${paid},
           payment_ref = ${paymentRef},
           shipping_cost = ${shippingCost}
-      where id = ${data.id}
+        where id = ${data.id}
+          and exists (select 1 from current_order)
+        returning id
+      ),
+      restored as (
+        update ops_stock s
+        set on_hand = s.on_hand + r.qty
+        from requested r, current_order co, changed ch
+        where ${status} = 'cancelled'
+          and co.status not in ('cancelled', 'shipped', 'delivered')
+          and co.paid = false
+          and s.sku = r.sku
+        returning s.sku
+      )
+      select id, (select count(*)::int from restored) as restocked from changed
     `;
+    if (!updated.length) return { ok: false as const, reason: "missing" };
     const justPaid = paid && !current.paid;
     if (justPaid) {
       void notifyProfitPing(data.id, (Number(current.total) || 0) * 100);
     }
-    return { ok: true as const };
+    return { ok: true as const, restocked: (updated[0].restocked ?? 0) > 0 };
   });
 
 export const restockItems = createServerFn({ method: "POST" })
