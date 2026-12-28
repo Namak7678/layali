@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { products } from "@/lib/catalog";
 import { t } from "@/lib/i18n";
 import { toHalala } from "@/lib/moyasar";
-import { confirmMadaPayment, getMadaKey, ingestOrder, notifyTelegram } from "@/lib/ops-server";
+import { confirmMadaPayment, getMadaKey, ingestOrder } from "@/lib/ops-server";
 import { totals, useShop } from "@/lib/shop";
 import { formatSar, orderId, waHref } from "@/lib/utils";
 
@@ -106,17 +106,6 @@ function Checkout() {
     if (!filed.ok) throw new Error(filed.reason);
     setReceipt(message);
     setReceiptTotal(sums.total);
-    try {
-      await notifyTelegram({
-        data: {
-          token: merchant.telegramToken || undefined,
-          chatId: merchant.telegramChatId || undefined,
-          text: message,
-        },
-      });
-    } catch {
-      /* Telegram is a notify rail, not the booking */
-    }
     return message;
   }
 
