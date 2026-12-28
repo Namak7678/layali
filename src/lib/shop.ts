@@ -171,13 +171,21 @@ export const useShop = create<ShopState>((set, get) => ({
       const raw = localStorage.getItem(STORAGE);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<ShopState>;
+        const storedMerchant =
+          parsed.merchant && typeof parsed.merchant === "object"
+            ? { ...(parsed.merchant as Record<string, unknown>) }
+            : {};
+        delete storedMerchant.telegramToken;
+        delete storedMerchant.telegramChatId;
+        delete storedMerchant.telegramBotName;
+        localStorage.setItem(STORAGE, JSON.stringify({ ...parsed, merchant: storedMerchant }));
         set({
           lang: parsed.lang === "en" ? "en" : "ar",
           cart: Array.isArray(parsed.cart) ? parsed.cart : [],
           giftWrap: Boolean(parsed.giftWrap),
           promo: typeof parsed.promo === "string" ? parsed.promo : "",
           promoOn: Boolean(parsed.promoOn),
-          merchant: coerceMerchant(parsed.merchant),
+          merchant: coerceMerchant(storedMerchant),
         });
       }
     } catch {
