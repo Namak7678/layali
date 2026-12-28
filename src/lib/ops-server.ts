@@ -353,6 +353,28 @@ export const ingestOrder = createServerFn({ method: "POST" })
 
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
+    await sql`
+      with expired as materialized (
+        update ops_orders
+        set status = 'cancelled'
+        where paid = false
+          and status = 'new'
+          and created_at < now() - interval '24 hours'
+        returning items
+      ),
+      requested as materialized (
+        select
+          (line->>'slug') || ':' || (line->>'sizeId') as sku,
+          sum((line->>'qty')::int)::int as qty
+        from expired,
+          lateral jsonb_array_elements(expired.items::jsonb) as lines(line)
+        group by 1
+      )
+      update ops_stock s
+      set on_hand = s.on_hand + r.qty
+      from requested r
+      where s.sku = r.sku
+    `;
     const cost = itemsCost(data.items, data.giftWrap);
     const stockBySku = new Map<string, number>();
     for (const item of data.items) {
@@ -440,6 +462,28 @@ export const updateOrder = createServerFn({ method: "POST" })
     assertOpsAccess(data.auth);
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
+    await sql`
+      with expired as materialized (
+        update ops_orders
+        set status = 'cancelled'
+        where paid = false
+          and status = 'new'
+          and created_at < now() - interval '24 hours'
+        returning items
+      ),
+      requested as materialized (
+        select
+          (line->>'slug') || ':' || (line->>'sizeId') as sku,
+          sum((line->>'qty')::int)::int as qty
+        from expired,
+          lateral jsonb_array_elements(expired.items::jsonb) as lines(line)
+        group by 1
+      )
+      update ops_stock s
+      set on_hand = s.on_hand + r.qty
+      from requested r
+      where s.sku = r.sku
+    `;
     const rows = await sql<OrderRow>`
       select id, city, items, gift_wrap, promo_on, total, cost, shipping_cost,
              status, carrier, tracking, telegram_sent, paid, payment_ref, created_at::text as created_at
