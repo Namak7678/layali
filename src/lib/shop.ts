@@ -14,9 +14,6 @@ export type Merchant = {
   whatsapp: string;
   stcPay: string;
   iban: string;
-  telegramToken: string;
-  telegramChatId: string;
-  telegramBotName: string;
   supplierWhatsapp: string;
   courierId: CourierId;
   courierWhatsapp: string;
@@ -55,9 +52,6 @@ const emptyMerchant = (): Merchant => ({
   whatsapp: "",
   stcPay: "",
   iban: "",
-  telegramToken: "",
-  telegramChatId: "",
-  telegramBotName: "",
   supplierWhatsapp: "",
   courierId: "smsa",
   courierWhatsapp: "",
@@ -76,9 +70,6 @@ export function coerceMerchant(raw?: Partial<Merchant> | null): Merchant {
     whatsapp: raw.whatsapp ?? base.whatsapp,
     stcPay: raw.stcPay ?? base.stcPay,
     iban: raw.iban ?? base.iban,
-    telegramToken: raw.telegramToken ?? "",
-    telegramChatId: raw.telegramChatId ?? "",
-    telegramBotName: raw.telegramBotName ?? "",
     supplierWhatsapp: raw.supplierWhatsapp ?? "",
     courierId: isCourierId(raw.courierId) ? raw.courierId : "smsa",
     courierWhatsapp: raw.courierWhatsapp ?? "",
@@ -170,8 +161,6 @@ export const useShop = create<ShopState>((set, get) => ({
         m.supplierWhatsapp !== undefined ? sanitizePhone(m.supplierWhatsapp) : prev.supplierWhatsapp,
       courierWhatsapp:
         m.courierWhatsapp !== undefined ? sanitizePhone(m.courierWhatsapp) : prev.courierWhatsapp,
-      telegramToken: m.telegramToken !== undefined ? m.telegramToken.trim() : prev.telegramToken,
-      telegramChatId: m.telegramChatId !== undefined ? m.telegramChatId.trim() : prev.telegramChatId,
     });
     set({ merchant });
     persist(get());
