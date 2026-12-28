@@ -166,7 +166,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
         city: parsed.city,
         items: parsed.items,
         giftWrap: parsed.giftWrap,
-        promoOn: parsed.promoOn,
+        promoCode: parsed.promoOn ? "LAYALI10" : "",
         total: parsed.total,
       },
     });
@@ -189,7 +189,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
         city: "الرياض",
         items: [{ slug: "riyadh", sizeId: "50", qty: 1 }],
         giftWrap: false,
-        promoOn: false,
+        promoCode: "",
         total: 405,
       },
     });
