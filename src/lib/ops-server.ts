@@ -363,7 +363,9 @@ export const ingestOrder = createServerFn({ method: "POST" })
     const requestedJson = JSON.stringify(requested);
     const inserted = await sql<{ id: string }>`
       with order_lock as materialized (
-        select pg_advisory_xact_lock(hashtext(${data.id})::bigint)
+        select
+          pg_advisory_xact_lock(hashtext('layali-order-inbox-limit')::bigint),
+          pg_advisory_xact_lock(hashtext(${data.id})::bigint)
       ),
       requested as materialized (
         select sku, qty
@@ -410,7 +412,7 @@ export const ingestOrder = createServerFn({ method: "POST" })
     `;
     if (!inserted.length) {
       const duplicate = await sql<{ id: string }>`select id from ops_orders where id = ${data.id} limit 1`;
-      if (duplicate.length) return { ok: false as const, reason: "duplicate" };
+      if (duplicate.length) return { ok: true as const, id: data.id, duplicate: true };
       const count = await sql<{ count: number }>`select count(*)::int as count from ops_orders`;
       if ((Number(count[0]?.count) || 0) >= 200) return { ok: false as const, reason: "inbox_full" };
       return { ok: false as const, reason: "out_of_stock" };
