@@ -19,4 +19,17 @@ jobs:
       - run: npm ci
       - run: npm run test:app
       - run: npm run typecheck
-      - run: npm run check:auth
+      - name: Check auth invariant against a running Vite dev server
+        run: |
+          npm run dev -- --host 127.0.0.1 > /tmp/layali-vite.log 2>&1 &
+          VITE_PID=$!
+          trap 'kill "$VITE_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8080/__app-env >/dev/null; then
+              npm run check:auth
+              exit $?
+            fi
+            sleep 1
+          done
+          cat /tmp/layali-vite.log
+          exit 1
