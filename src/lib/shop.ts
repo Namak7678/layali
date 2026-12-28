@@ -171,10 +171,11 @@ export const useShop = create<ShopState>((set, get) => ({
       const raw = localStorage.getItem(STORAGE);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<ShopState>;
-        const storedMerchant =
+        const storedMerchant = (
           parsed.merchant && typeof parsed.merchant === "object"
             ? { ...(parsed.merchant as Record<string, unknown>) }
-            : {};
+            : {}
+        ) as Partial<Merchant> & Record<string, unknown>;
         delete storedMerchant.telegramToken;
         delete storedMerchant.telegramChatId;
         delete storedMerchant.telegramBotName;
