@@ -6,6 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 const AuthZ = z.string().min(1).max(128);
 import { z } from "zod";
 import { itemsCost } from "./wholesale";
+import { expectedMoyasarAmountHalalas, isVerifiedMoyasarPayment } from "./moyasar-payment";
 import { courierRate } from "./shipping";
 import {
   botToken,
@@ -554,7 +555,7 @@ export const confirmMadaPayment = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
     z
       .object({
-        orderId: z.string().regex(/^LY-\d{4}$/),
+        orderId: z.string().regex(/^LY-\\d{4}$/),
         paymentId: z.string().min(8).max(80),
         amount: z.number().int().min(100).max(20_000_000),
       })
@@ -563,34 +564,87 @@ export const confirmMadaPayment = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
-    const rows = await sql<{ id: string; total: number; paid: boolean }>`
-      select id, total, paid from ops_orders where id = ${data.orderId}
+    const rows = await sql<{ id: string; total: number; paid: boolean; payment_ref: string }>`
+      select id, total, paid, payment_ref from ops_orders where id = ${data.orderId}
     `;
     const order = rows[0];
     if (!order) return { ok: false as const, reason: "missing" };
 
-    const sk = secret("MOYASAR_SECRET_KEY");
-    if (sk) {
-      try {
-        const res = await fetch(`https://api.moyasar.com/v1/payments/${data.paymentId}`, {
-          headers: { Authorization: `Basic ${Buffer.from(`${sk}:`).toString("base64")}` },
-        });
-        const body = (await res.json()) as { status?: string; amount?: number; currency?: string };
-        if (body.status !== "paid" || body.currency !== "SAR" || Number(body.amount) !== data.amount) {
-          return { ok: false as const, reason: "unpaid" };
-        }
-      } catch {
-        return { ok: false as const, reason: "network" };
-      }
+    const expectedAmount = expectedMoyasarAmountHalalas(order.total);
+    if (expectedAmount === null) return { ok: false as const, reason: "bad_order_total" };
+    if (data.amount !== expectedAmount) return { ok: false as const, reason: "amount_mismatch" };
+
+    const secretKey = secret("MOYASAR_SECRET_KEY");
+    if (!secretKey) {
+      return { ok: false as const, reason: "payment_verification_not_configured" };
     }
 
-    await sql`
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://api.moyasar.com/v1/payments/${encodeURIComponent(data.paymentId)}`,
+        {
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${secretKey}:`).toString("base64")}`,
+          },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+    } catch {
+      return { ok: false as const, reason: "network" };
+    }
+    if (!response.ok) return { ok: false as const, reason: "payment_lookup_failed" };
+
+    let payment: unknown;
+    try {
+      payment = await response.json();
+    } catch {
+      return { ok: false as const, reason: "invalid_payment_response" };
+    }
+    if (!isVerifiedMoyasarPayment(payment, data.paymentId, expectedAmount)) {
+      return { ok: false as const, reason: "payment_mismatch" };
+    }
+
+    // One payment ID may be assigned to only one order. The transaction-scoped
+    // advisory lock makes the duplicate check + assignment atomic across requests.
+    const updated = await sql<{ id: string }>`
+      with payment_lock as materialized (
+        select pg_advisory_xact_lock(hashtext(${data.paymentId})::bigint)
+      ),
+      existing as materialized (
+        select id
+        from ops_orders, payment_lock
+        where payment_ref = ${data.paymentId}
+          and id <> ${data.orderId}
+        limit 1
+      )
       update ops_orders
-      set paid = ${true}, payment_ref = ${data.paymentId}
+      set paid = true, payment_ref = ${data.paymentId}
       where id = ${data.orderId}
+        and paid = false
+        and not exists (select 1 from existing)
+      returning id
     `;
-    void notifyProfitPing(data.orderId, data.amount);
-    return { ok: true as const, verified: Boolean(sk) };
+    if (updated.length === 1) {
+      void notifyProfitPing(data.orderId, expectedAmount);
+      return { ok: true as const, verified: true };
+    }
+
+    const current = await sql<{ paid: boolean; payment_ref: string }>`
+      select paid, payment_ref from ops_orders where id = ${data.orderId}
+    `;
+    const duplicate = await sql<{ id: string }>`
+      select id from ops_orders
+      where payment_ref = ${data.paymentId} and id <> ${data.orderId}
+      limit 1
+    `;
+    if (duplicate.length) return { ok: false as const, reason: "payment_already_used" };
+    if (current[0]?.paid && current[0]?.payment_ref === data.paymentId) {
+      return { ok: true as const, verified: true, alreadyPaid: true };
+    }
+    if (current[0]?.paid) return { ok: false as const, reason: "already_paid" };
+    return { ok: false as const, reason: "payment_not_assigned" };
   });
 
 export const verifyOpsPasscode = createServerFn({ method: "POST" })
