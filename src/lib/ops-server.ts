@@ -7,6 +7,7 @@ const AuthZ = z.string().min(1).max(128);
 import { z } from "zod";
 import { itemsCost } from "./wholesale";
 import { expectedMoyasarAmountHalalas, isVerifiedMoyasarPayment } from "./moyasar-payment";
+import { calculateOrderPricing } from "./order-pricing";
 import { courierRate } from "./shipping";
 import {
   botToken,
@@ -343,44 +344,85 @@ export const listStock = createServerFn({ method: "GET" })
 export const ingestOrder = createServerFn({ method: "POST" })
   .validator((data: unknown) => IngestZ.parse(data))
   .handler(async ({ data }) => {
+    const pricing = calculateOrderPricing(data.items, data.giftWrap, data.promoCode);
+    if (!pricing) return { ok: false as const, reason: "invalid_items" };
+    if (data.total !== pricing.total) {
+      return { ok: false as const, reason: "amount_mismatch", expectedTotal: pricing.total };
+    }
+
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
-    const counted = await sql<{ n: number }>`select count(*)::int as n from ops_orders`;
-    if ((counted[0]?.n ?? 0) >= 200) {
-      return { ok: false as const, reason: "inbox_full" };
-    }
-    const existing = await sql<{ id: string }>`select id from ops_orders where id = ${data.id}`;
-    if (existing.length) return { ok: true as const, id: data.id, duplicate: true };
     const cost = itemsCost(data.items, data.giftWrap);
-    await sql`
-      insert into ops_orders (id, city, items, gift_wrap, promo_on, total, cost, status)
-      values (
-        ${data.id},
-        ${data.city},
-        ${JSON.stringify(data.items)},
-        ${data.giftWrap},
-        ${data.promoOn},
-        ${data.total},
-        ${cost},
-        ${"new"}
-      )
-    `;
+    const stockBySku = new Map<string, number>();
     for (const item of data.items) {
       const sku = `${item.slug}:${item.sizeId}`;
-      await sql`
-        update ops_stock
-        set on_hand = greatest(on_hand - ${item.qty}, 0)
-        where sku = ${sku}
-      `;
+      stockBySku.set(sku, (stockBySku.get(sku) ?? 0) + item.qty);
     }
+    const requested = [...stockBySku.entries()].map(([sku, qty]) => ({ sku, qty }));
+    const requestedJson = JSON.stringify(requested);
+    const inserted = await sql<{ id: string }>`
+      with order_lock as materialized (
+        select pg_advisory_xact_lock(hashtext(${data.id})::bigint)
+      ),
+      requested as materialized (
+        select sku, qty
+        from jsonb_to_recordset(${requestedJson}::jsonb) as x(sku text, qty integer)
+      ),
+      locked as materialized (
+        select s.sku, s.on_hand, r.qty
+        from ops_stock s
+        join requested r on r.sku = s.sku
+        cross join order_lock
+        for update of s
+      ),
+      availability as materialized (
+        select
+          (select count(*) from requested) = (select count(*) from locked)
+          and not exists (select 1 from locked where on_hand < qty)
+          and (select count(*) from ops_orders) < 200
+          and not exists (select 1 from ops_orders where id = ${data.id}) as ok
+      ),
+      updated_stock as (
+        update ops_stock s
+        set on_hand = s.on_hand - l.qty
+        from locked l, availability a
+        where a.ok and s.sku = l.sku
+        returning s.sku
+      ),
+      inserted as (
+        insert into ops_orders (id, city, items, gift_wrap, promo_on, total, cost, status)
+        select
+          ${data.id},
+          ${data.city},
+          ${JSON.stringify(data.items)},
+          ${data.giftWrap},
+          ${pricing.promoOn},
+          ${pricing.total},
+          ${cost},
+          'new'
+        where (select ok from availability)
+          and (select count(*) from updated_stock) = (select count(*) from requested)
+        on conflict (id) do nothing
+        returning id
+      )
+      select id from inserted
+    `;
+    if (!inserted.length) {
+      const duplicate = await sql<{ id: string }>`select id from ops_orders where id = ${data.id} limit 1`;
+      if (duplicate.length) return { ok: false as const, reason: "duplicate" };
+      const count = await sql<{ count: number }>`select count(*)::int as count from ops_orders`;
+      if ((Number(count[0]?.count) || 0) >= 200) return { ok: false as const, reason: "inbox_full" };
+      return { ok: false as const, reason: "out_of_stock" };
+    }
+
     const token = resolveToken();
     const chatId = await storedChatId();
     if (token && chatId) {
-      const lines = data.items.map((i) => `${i.slug} ${i.sizeId}×${i.qty}`).join(", ");
+      const orderLines = data.items.map((item) => `${item.slug} ${item.sizeId}×${item.qty}`).join(", ");
       const sent = await sendTelegram(
         token,
         chatId,
-        `حجز جديد ${data.id}\n${data.city}\n${lines}\n${data.total} ر.س`,
+        `حجز جديد ${data.id}\\n${data.city}\\n${orderLines}\\n${pricing.total} ر.س`,
       );
       if (sent.ok) {
         await sql`update ops_orders set telegram_sent = true where id = ${data.id}`;
