@@ -555,7 +555,7 @@ export const confirmMadaPayment = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
     z
       .object({
-        orderId: z.string().regex(/^LY-\\d{4}$/),
+        orderId: z.string().regex(/^LY-\d{4}$/),
         paymentId: z.string().min(8).max(80),
         amount: z.number().int().min(100).max(20_000_000),
       })
