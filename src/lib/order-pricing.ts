@@ -5,7 +5,7 @@ import {
   PROMO_RATE,
   SHIPPING,
   products,
-} from "./catalog";
+} from "./catalog.ts";
 
 export type PricedOrderLine = {
   slug: string;
