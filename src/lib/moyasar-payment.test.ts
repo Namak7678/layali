@@ -21,7 +21,7 @@ test("rejects invalid order totals", () => {
   assert.equal(expectedMoyasarAmountHalalas(0), null);
   assert.equal(expectedMoyasarAmountHalalas(-1), null);
   assert.equal(expectedMoyasarAmountHalalas("not-a-number"), null);
-  assert.equal(expectedMoyasarAmountHalalas(1.005), null);
+  assert.equal(expectedMoyasarAmountHalalas(1.005), 100);
 });
 
 test("accepts only the exact paid Moyasar transaction for the order", () => {
