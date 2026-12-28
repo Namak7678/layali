@@ -100,8 +100,7 @@ const RestockZ = z.object({
 });
 
 const TelegramZ = z.object({
-  token: z.string().max(120).optional(),
-  chatId: z.string().max(80).optional(),
+  auth: AuthZ,
   text: z.string().min(1).max(3900),
 });
 
@@ -496,8 +495,9 @@ export const restockItems = createServerFn({ method: "POST" })
 export const notifyTelegram = createServerFn({ method: "POST" })
   .validator((data: unknown) => TelegramZ.parse(data))
   .handler(async ({ data }) => {
-    const token = resolveToken(data.token);
-    const chatId = data.chatId?.trim() || (await storedChatId());
+    assertOpsAccess(data.auth);
+    const token = resolveToken();
+    const chatId = await storedChatId();
     if (!token) return { ok: false as const, reason: "missing_token" };
     if (!chatId) return { ok: false as const, reason: "missing_chat" };
     try {
