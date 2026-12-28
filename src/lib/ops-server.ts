@@ -61,18 +61,20 @@ const ItemZ = z.object({
   qty: z.number().int().min(1).max(20),
 });
 
+const OrderIdZ = z.string().regex(/^LY-(?:\d{4}|[A-F0-9]{32})$/);
+
 const IngestZ = z.object({
-  id: z.string().regex(/^LY-\d{4}$/),
+  id: OrderIdZ,
   city: z.string().max(40).default(""),
   items: z.array(ItemZ).min(1).max(20),
   giftWrap: z.boolean().default(false),
-  promoOn: z.boolean().default(false),
+  promoCode: z.string().max(32).default(""),
   total: z.number().int().min(0).max(200000),
 });
 
 const UpdateZ = z.object({
   auth: AuthZ,
-  id: z.string().regex(/^LY-\d{4}$/),
+  id: OrderIdZ,
   status: z
     .enum(["new", "confirmed", "sourcing", "packed", "shipped", "delivered", "cancelled"])
     .optional(),
@@ -604,7 +606,7 @@ export const confirmMadaPayment = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
     z
       .object({
-        orderId: z.string().regex(/^LY-\d{4}$/),
+        orderId: OrderIdZ,
         paymentId: z.string().min(8).max(80),
         amount: z.number().int().min(100).max(20_000_000),
       })
