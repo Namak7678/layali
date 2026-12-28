@@ -18,7 +18,7 @@ function digits(raw: string) {
 }
 
 export function parseWhatsappOrder(raw: string): ParsedOrder | null {
-  const id = raw.match(/LY-\d{4}/i)?.[0]?.toUpperCase();
+  const id = raw.match(/LY-(?:[A-F0-9]{32}|\d{4})/i)?.[0]?.toUpperCase();
   if (!id) return null;
 
   const cityLine = raw.match(/(?:المدينة|City)\s*[:：]\s*([^\n]+)/i);
