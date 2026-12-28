@@ -37,8 +37,6 @@ function SetupDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) 
   const [whatsapp, setWhatsapp] = useState(merchant.whatsapp);
   const [stcPay, setStcPay] = useState(merchant.stcPay);
   const [iban, setIban] = useState(merchant.iban);
-  const [telegramToken, setTelegramToken] = useState(merchant.telegramToken);
-  const [telegramChatId, setTelegramChatId] = useState(merchant.telegramChatId);
   const [supplierWhatsapp, setSupplierWhatsapp] = useState(merchant.supplierWhatsapp);
   const [courierId, setCourierId] = useState<CourierId>(merchant.courierId);
   const [courierWhatsapp, setCourierWhatsapp] = useState(merchant.courierWhatsapp);
@@ -55,8 +53,6 @@ function SetupDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) 
     setWhatsapp(merchant.whatsapp);
     setStcPay(merchant.stcPay);
     setIban(merchant.iban);
-    setTelegramToken(merchant.telegramToken);
-    setTelegramChatId(merchant.telegramChatId);
     setSupplierWhatsapp(merchant.supplierWhatsapp);
     setCourierId(merchant.courierId);
     setCourierWhatsapp(merchant.courierWhatsapp);
@@ -85,8 +81,6 @@ function SetupDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) 
       whatsapp: digits,
       stcPay: stcPay.trim(),
       iban: iban.trim(),
-      telegramToken: telegramToken.trim(),
-      telegramChatId: telegramChatId.trim(),
       supplierWhatsapp,
       courierId,
       courierWhatsapp,
@@ -137,9 +131,8 @@ function SetupDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) 
   async function onVerify() {
     setBusy(true);
     try {
-      const res = await verifyTelegram({ data: { auth, token: telegramToken } });
+      const res = await verifyTelegram({ data: { auth } });
       if (res.ok) {
-        setMerchant({ telegramToken: telegramToken.trim(), telegramBotName: res.username });
         toast(`${t(lang, "tgOk")}${res.username ? ` @${res.username}` : ""}`);
       } else toast(t(lang, "tgBad"));
     } catch {
@@ -151,10 +144,8 @@ function SetupDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) 
   async function onDiscover() {
     setBusy(true);
     try {
-      const res = await discoverTelegramChat({ data: { auth, token: telegramToken } });
+      const res = await discoverTelegramChat({ data: { auth } });
       if (res.ok && res.chatId) {
-        setTelegramChatId(res.chatId);
-        setMerchant({ telegramToken: telegramToken.trim(), telegramChatId: res.chatId });
         toast(`${t(lang, "tgOk")} ${res.chatId}`);
       } else toast(t(lang, "tgNoChat"));
     } catch {
@@ -232,21 +223,11 @@ function SetupDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) 
 
         <Section title={t(lang, "sectionTelegram")}>
           <p className="text-sm text-muted">{t(lang, "tgHint")}</p>
-          <Field label={t(lang, "tgToken")}>
-            <Input
-              value={telegramToken}
-              onChange={(e) => setTelegramToken(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </Field>
-          <Field label={t(lang, "tgChat")}>
-            <Input
-              value={telegramChatId}
-              onChange={(e) => setTelegramChatId(e.target.value)}
-              autoComplete="off"
-            />
-          </Field>
+          <p className="text-sm text-muted">
+            {lang === "ar"
+              ? "رمز البوت يُقرأ من إعدادات الخادم ولا يُحفظ في المتصفح. اضغط تحقق، ثم أرسل /start إلى البوت، وبعدها اضغط اكتشاف لحفظ غرفة العمليات."
+              : "The bot token is read from server settings and is never stored in browser storage. Verify the bot, send /start to it, then discover the operations chat."}
+          </p>
           <div className="flex flex-col gap-2 sm:flex-row">
             <Button type="button" variant="outline" className="flex-1" onClick={onVerify} disabled={busy}>
               {t(lang, "tgVerify")}
