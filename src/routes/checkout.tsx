@@ -99,7 +99,7 @@ function Checkout() {
           qty: line.qty,
         })),
         giftWrap,
-        promoOn,
+        promoCode: promoOn ? promo.trim().toUpperCase() : "",
         total: sums.total,
       },
     });
