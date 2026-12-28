@@ -8,9 +8,8 @@ export type MoyasarPayment = {
 export function expectedMoyasarAmountHalalas(totalSar: number | string): number | null {
   const sar = typeof totalSar === "number" ? totalSar : Number(totalSar);
   if (!Number.isFinite(sar) || sar <= 0) return null;
-  const rawHalalas = sar * 100;
-  const halalas = Math.round(rawHalalas);
-  if (!Number.isSafeInteger(halalas) || Math.abs(rawHalalas - halalas) > 1e-7) return null;
+  const halalas = Math.max(100, Math.round(sar * 100));
+  if (!Number.isSafeInteger(halalas)) return null;
   return halalas;
 }
 
