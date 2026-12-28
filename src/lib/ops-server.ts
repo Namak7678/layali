@@ -524,10 +524,17 @@ const MoyasarPkZ = z
   .regex(/^pk_(test|live)_[A-Za-z0-9]+$/);
 
 export const getMadaKey = createServerFn({ method: "GET" }).handler(async () => {
+  const secretConfigured = Boolean(secret("MOYASAR_SECRET_KEY"));
   const { getSql } = await import("@/lib/db");
   const sql = await getSql();
   const rows = await sql<{ v: string }>`select v from ops_settings where k = ${"moyasar_pk"}`;
-  return { pk: rows[0]?.v ?? "" };
+  const pk = rows[0]?.v ?? "";
+  const publishableKeyValid = MoyasarPkZ.safeParse(pk).success;
+  return {
+    pk: publishableKeyValid ? pk : "",
+    enabled: secretConfigured && publishableKeyValid,
+    reason: !secretConfigured ? "verification_not_configured" : !publishableKeyValid ? "publishable_key_missing" : "",
+  };
 });
 
 export const saveMadaKey = createServerFn({ method: "POST" })
