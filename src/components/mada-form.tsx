@@ -29,7 +29,7 @@ export function MadaForm({
           currency: "SAR",
           description: `LAYALI ${orderId}`,
           publishable_api_key: publishableKey,
-          callback_url: `${origin}/pay?order=${encodeURIComponent(orderId)}`,
+          callback_url: `${origin}/pay?order=${encodeURIComponent(orderId)}&amount=${toHalala(amountSar)}`,
           supported_networks: ["mada", "visa", "mastercard"],
           methods: ["creditcard"],
           metadata: { order_id: orderId },

@@ -24,6 +24,5 @@ export function waHref(phone: string, text: string) {
 }
 
 export function orderId() {
-  const n = Math.floor(1000 + Math.random() * 9000);
-  return `LY-${n}`;
+  return `LY-${crypto.randomUUID().replace(/-/g, "").toUpperCase()}`;
 }

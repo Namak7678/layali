@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { products } from "@/lib/catalog";
 import { t } from "@/lib/i18n";
 import { toHalala } from "@/lib/moyasar";
-import { confirmMadaPayment, getMadaKey, ingestOrder, notifyTelegram } from "@/lib/ops-server";
+import { confirmMadaPayment, getMadaKey, ingestOrder } from "@/lib/ops-server";
 import { totals, useShop } from "@/lib/shop";
 import { formatSar, orderId, waHref } from "@/lib/utils";
 
@@ -54,8 +54,8 @@ function Checkout() {
 
   useEffect(() => {
     void getMadaKey()
-      .then((r) => setPk(r.pk || merchant.moyasarKey))
-      .catch(() => setPk(merchant.moyasarKey));
+      .then((r) => setPk(r.enabled ? r.pk || merchant.moyasarKey : ""))
+      .catch(() => setPk(""));
   }, [merchant.moyasarKey]);
 
   function buildMessage(id: string) {
@@ -99,24 +99,13 @@ function Checkout() {
           qty: line.qty,
         })),
         giftWrap,
-        promoOn,
+        promoCode: promoOn ? promo.trim().toUpperCase() : "",
         total: sums.total,
       },
     });
     if (!filed.ok) throw new Error(filed.reason);
     setReceipt(message);
     setReceiptTotal(sums.total);
-    try {
-      await notifyTelegram({
-        data: {
-          token: merchant.telegramToken || undefined,
-          chatId: merchant.telegramChatId || undefined,
-          text: message,
-        },
-      });
-    } catch {
-      /* Telegram is a notify rail, not the booking */
-    }
     return message;
   }
 

@@ -14,9 +14,6 @@ export type Merchant = {
   whatsapp: string;
   stcPay: string;
   iban: string;
-  telegramToken: string;
-  telegramChatId: string;
-  telegramBotName: string;
   supplierWhatsapp: string;
   courierId: CourierId;
   courierWhatsapp: string;
@@ -55,9 +52,6 @@ const emptyMerchant = (): Merchant => ({
   whatsapp: "",
   stcPay: "",
   iban: "",
-  telegramToken: "",
-  telegramChatId: "",
-  telegramBotName: "",
   supplierWhatsapp: "",
   courierId: "smsa",
   courierWhatsapp: "",
@@ -76,9 +70,6 @@ export function coerceMerchant(raw?: Partial<Merchant> | null): Merchant {
     whatsapp: raw.whatsapp ?? base.whatsapp,
     stcPay: raw.stcPay ?? base.stcPay,
     iban: raw.iban ?? base.iban,
-    telegramToken: raw.telegramToken ?? "",
-    telegramChatId: raw.telegramChatId ?? "",
-    telegramBotName: raw.telegramBotName ?? "",
     supplierWhatsapp: raw.supplierWhatsapp ?? "",
     courierId: isCourierId(raw.courierId) ? raw.courierId : "smsa",
     courierWhatsapp: raw.courierWhatsapp ?? "",
@@ -170,8 +161,6 @@ export const useShop = create<ShopState>((set, get) => ({
         m.supplierWhatsapp !== undefined ? sanitizePhone(m.supplierWhatsapp) : prev.supplierWhatsapp,
       courierWhatsapp:
         m.courierWhatsapp !== undefined ? sanitizePhone(m.courierWhatsapp) : prev.courierWhatsapp,
-      telegramToken: m.telegramToken !== undefined ? m.telegramToken.trim() : prev.telegramToken,
-      telegramChatId: m.telegramChatId !== undefined ? m.telegramChatId.trim() : prev.telegramChatId,
     });
     set({ merchant });
     persist(get());
@@ -182,13 +171,22 @@ export const useShop = create<ShopState>((set, get) => ({
       const raw = localStorage.getItem(STORAGE);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<ShopState>;
+        const storedMerchant = (
+          parsed.merchant && typeof parsed.merchant === "object"
+            ? { ...(parsed.merchant as Record<string, unknown>) }
+            : {}
+        ) as Partial<Merchant> & Record<string, unknown>;
+        delete storedMerchant.telegramToken;
+        delete storedMerchant.telegramChatId;
+        delete storedMerchant.telegramBotName;
+        localStorage.setItem(STORAGE, JSON.stringify({ ...parsed, merchant: storedMerchant }));
         set({
           lang: parsed.lang === "en" ? "en" : "ar",
           cart: Array.isArray(parsed.cart) ? parsed.cart : [],
           giftWrap: Boolean(parsed.giftWrap),
           promo: typeof parsed.promo === "string" ? parsed.promo : "",
           promoOn: Boolean(parsed.promoOn),
-          merchant: coerceMerchant(parsed.merchant),
+          merchant: coerceMerchant(storedMerchant),
         });
       }
     } catch {

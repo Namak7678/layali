@@ -118,8 +118,8 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
     if (selected) setAwb(selected.tracking);
   }, [selected?.id, selected?.tracking]);
 
-  const canToken = Boolean(merchant.telegramToken || rails?.telegramEnv);
-  const canChat = Boolean(merchant.telegramChatId || rails?.telegramChatEnv);
+  const canToken = Boolean(rails?.telegramEnv);
+  const canChat = Boolean(rails?.telegramChatEnv);
 
   useEffect(() => {
     if (!canToken || !canChat) return;
@@ -128,11 +128,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
       forwarded.current.add(order.id);
       void (async () => {
         const res = await notifyTelegram({
-          data: {
-            token: merchant.telegramToken || undefined,
-            chatId: merchant.telegramChatId || undefined,
-            text: deskMessage(order, lang),
-          },
+          data: { auth, text: deskMessage(order, lang) },
         });
         if (res.ok) {
           await updateOrder({ data: { auth, id: order.id, telegramSent: true } });
@@ -140,7 +136,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
         }
       })();
     }
-  }, [orders, canToken, canChat, merchant.telegramToken, merchant.telegramChatId, lang, refresh, auth, onDeny]);
+  }, [orders, canToken, canChat, lang, refresh, auth, onDeny]);
 
   const low = stock.filter((s) => s.onHand <= s.reorderAt);
   const restockLines = useMemo(
@@ -166,7 +162,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
         city: parsed.city,
         items: parsed.items,
         giftWrap: parsed.giftWrap,
-        promoOn: parsed.promoOn,
+        promoCode: parsed.promoOn ? "LAYALI10" : "",
         total: parsed.total,
       },
     });
@@ -189,7 +185,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
         city: "الرياض",
         items: [{ slug: "riyadh", sizeId: "50", qty: 1 }],
         giftWrap: false,
-        promoOn: false,
+        promoCode: "",
         total: 405,
       },
     });
@@ -238,11 +234,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
       return;
     }
     const res = await notifyTelegram({
-      data: {
-        token: merchant.telegramToken || undefined,
-        chatId: merchant.telegramChatId || undefined,
-        text: lang === "ar" ? "لَيَالِي — غرفة العمليات موصولة." : "LAYALI — ops room is live.",
-      },
+      data: { auth, text: lang === "ar" ? "لَيَالِي — غرفة العمليات موصولة." : "LAYALI — ops room is live." },
     });
     toast(res.ok ? t(lang, "tgSent") : t(lang, "tgMiss"));
   }
@@ -250,14 +242,13 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
   async function onVerify() {
     let res;
     try {
-      res = await verifyTelegram({ data: { auth, token: merchant.telegramToken || undefined } });
+      res = await verifyTelegram({ data: { auth } });
     } catch (e) {
       if (opsDenied(e)) onDeny();
       else toast(t(lang, "tgBad"));
       return;
     }
     if (res.ok) {
-      setMerchant({ telegramBotName: res.username });
       toast(`${t(lang, "tgOk")}${res.username ? ` @${res.username}` : ""}`);
     } else toast(t(lang, "tgBad"));
   }
@@ -265,14 +256,13 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
   async function onDiscover() {
     let res;
     try {
-      res = await discoverTelegramChat({ data: { auth, token: merchant.telegramToken || undefined } });
+      res = await discoverTelegramChat({ data: { auth } });
     } catch (e) {
       if (opsDenied(e)) onDeny();
       else toast(t(lang, "tgNoChat"));
       return;
     }
     if (res.ok && res.chatId) {
-      setMerchant({ telegramChatId: res.chatId });
       toast(res.chatId);
     } else toast(t(lang, "tgNoChat"));
   }
@@ -331,11 +321,7 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
   async function sendSelectedTg() {
     if (!selected) return;
     const res = await notifyTelegram({
-      data: {
-        token: merchant.telegramToken || undefined,
-        chatId: merchant.telegramChatId || undefined,
-        text: deskMessage(selected, lang),
-      },
+      data: { auth, text: deskMessage(selected, lang) },
     });
     if (res.ok) {
       await updateOrder({ data: { auth, id: selected.id, telegramSent: true } });
@@ -386,8 +372,8 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
           on={tgOn}
           lang={lang}
           detail={
-            rails?.botUsername || merchant.telegramBotName
-              ? `@${rails?.botUsername || merchant.telegramBotName}`
+            rails?.botUsername
+              ? `@${rails?.botUsername}`
               : rails?.telegramEnv
                 ? t(lang, "envTg")
                 : t(lang, "envTgOff")
@@ -540,21 +526,11 @@ function OpsDashboard({ auth, onDeny }: { auth: string; onDeny: () => void }) {
                 >
                   @BotFather
                 </a>
-                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                  <Input
-                    value={merchant.telegramToken}
-                    onChange={(e) => setMerchant({ telegramToken: e.target.value })}
-                    placeholder={t(lang, "tgToken")}
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  <Input
-                    value={merchant.telegramChatId}
-                    onChange={(e) => setMerchant({ telegramChatId: e.target.value })}
-                    placeholder={t(lang, "tgChat")}
-                    autoComplete="off"
-                  />
-                </div>
+                <p className="mt-4 text-sm text-muted">
+                  {lang === "ar"
+                    ? "يُدار رمز البوت على الخادم ولا يُحفظ في المتصفح. اضغط تحقق ثم أرسل /start إلى البوت لاكتشاف غرفة العمليات."
+                    : "The bot token is managed server-side and is never stored in browser storage. Verify the bot, then send /start to it to discover the operations chat."}
+                </p>
                 <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                   <Button variant="outline" onClick={onVerify}>
                     {t(lang, "tgVerify")}

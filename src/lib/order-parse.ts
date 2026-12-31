@@ -18,7 +18,7 @@ function digits(raw: string) {
 }
 
 export function parseWhatsappOrder(raw: string): ParsedOrder | null {
-  const id = raw.match(/LY-\d{4}/i)?.[0]?.toUpperCase();
+  const id = raw.match(/LY-(?:[A-F0-9]{32}|\d{4})/i)?.[0]?.toUpperCase();
   if (!id) return null;
 
   const cityLine = raw.match(/(?:المدينة|City)\s*[:：]\s*([^\n]+)/i);
@@ -47,7 +47,7 @@ export function parseWhatsappOrder(raw: string): ParsedOrder | null {
   const totalLine = raw.match(/(?:الإجمالي|Total)\s*[:：]?\s*([^\n]+)/i);
   const total = totalLine ? digits(totalLine[1] ?? "") : 0;
   const giftWrap = /تغليف|gift wrap/i.test(raw);
-  const promoOn = /LAYALI10|−10%|-10%/i.test(raw);
+  const promoOn = /LAYALI10/i.test(raw);
 
   if (!items.length) return null;
   return { id, city, items, giftWrap, promoOn, total };

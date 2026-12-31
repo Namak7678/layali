@@ -6,6 +6,8 @@ import { timingSafeEqual } from "node:crypto";
 const AuthZ = z.string().min(1).max(128);
 import { z } from "zod";
 import { itemsCost } from "./wholesale";
+import { expectedMoyasarAmountHalalas, isVerifiedMoyasarPayment } from "./moyasar-payment";
+import { calculateOrderPricing } from "./order-pricing";
 import { courierRate } from "./shipping";
 import {
   botToken,
@@ -59,18 +61,20 @@ const ItemZ = z.object({
   qty: z.number().int().min(1).max(20),
 });
 
+const OrderIdZ = z.string().regex(/^LY-(?:\d{4}|[A-F0-9]{32})$/);
+
 const IngestZ = z.object({
-  id: z.string().regex(/^LY-\d{4}$/),
+  id: OrderIdZ,
   city: z.string().max(40).default(""),
   items: z.array(ItemZ).min(1).max(20),
   giftWrap: z.boolean().default(false),
-  promoOn: z.boolean().default(false),
+  promoCode: z.string().max(32).default(""),
   total: z.number().int().min(0).max(200000),
 });
 
 const UpdateZ = z.object({
   auth: AuthZ,
-  id: z.string().regex(/^LY-\d{4}$/),
+  id: OrderIdZ,
   status: z
     .enum(["new", "confirmed", "sourcing", "packed", "shipped", "delivered", "cancelled"])
     .optional(),
@@ -96,8 +100,7 @@ const RestockZ = z.object({
 });
 
 const TelegramZ = z.object({
-  token: z.string().max(120).optional(),
-  chatId: z.string().max(80).optional(),
+  auth: AuthZ,
   text: z.string().min(1).max(3900),
 });
 
@@ -342,44 +345,109 @@ export const listStock = createServerFn({ method: "GET" })
 export const ingestOrder = createServerFn({ method: "POST" })
   .validator((data: unknown) => IngestZ.parse(data))
   .handler(async ({ data }) => {
+    const pricing = calculateOrderPricing(data.items, data.giftWrap, data.promoCode);
+    if (!pricing) return { ok: false as const, reason: "invalid_items" };
+    if (data.total !== pricing.total) {
+      return { ok: false as const, reason: "amount_mismatch", expectedTotal: pricing.total };
+    }
+
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
-    const counted = await sql<{ n: number }>`select count(*)::int as n from ops_orders`;
-    if ((counted[0]?.n ?? 0) >= 200) {
-      return { ok: false as const, reason: "inbox_full" };
-    }
-    const existing = await sql<{ id: string }>`select id from ops_orders where id = ${data.id}`;
-    if (existing.length) return { ok: true as const, id: data.id, duplicate: true };
-    const cost = itemsCost(data.items, data.giftWrap);
     await sql`
-      insert into ops_orders (id, city, items, gift_wrap, promo_on, total, cost, status)
-      values (
-        ${data.id},
-        ${data.city},
-        ${JSON.stringify(data.items)},
-        ${data.giftWrap},
-        ${data.promoOn},
-        ${data.total},
-        ${cost},
-        ${"new"}
+      with expired as materialized (
+        update ops_orders
+        set status = 'cancelled'
+        where paid = false
+          and status = 'new'
+          and created_at < now() - interval '24 hours'
+        returning items
+      ),
+      requested as materialized (
+        select
+          (line->>'slug') || ':' || (line->>'sizeId') as sku,
+          sum((line->>'qty')::int)::int as qty
+        from expired,
+          lateral jsonb_array_elements(expired.items::jsonb) as lines(line)
+        group by 1
       )
+      update ops_stock s
+      set on_hand = s.on_hand + r.qty
+      from requested r
+      where s.sku = r.sku
     `;
+    const cost = itemsCost(data.items, data.giftWrap);
+    const stockBySku = new Map<string, number>();
     for (const item of data.items) {
       const sku = `${item.slug}:${item.sizeId}`;
-      await sql`
-        update ops_stock
-        set on_hand = greatest(on_hand - ${item.qty}, 0)
-        where sku = ${sku}
-      `;
+      stockBySku.set(sku, (stockBySku.get(sku) ?? 0) + item.qty);
     }
+    const requested = [...stockBySku.entries()].map(([sku, qty]) => ({ sku, qty }));
+    const requestedJson = JSON.stringify(requested);
+    const inserted = await sql<{ id: string }>`
+      with order_lock as materialized (
+        select
+          pg_advisory_xact_lock(hashtext('layali-order-inbox-limit')::bigint),
+          pg_advisory_xact_lock(hashtext(${data.id})::bigint)
+      ),
+      requested as materialized (
+        select sku, qty
+        from jsonb_to_recordset(${requestedJson}::jsonb) as x(sku text, qty integer)
+      ),
+      locked as materialized (
+        select s.sku, s.on_hand, r.qty
+        from ops_stock s
+        join requested r on r.sku = s.sku
+        cross join order_lock
+        for update of s
+      ),
+      availability as materialized (
+        select
+          (select count(*) from requested) = (select count(*) from locked)
+          and not exists (select 1 from locked where on_hand < qty)
+          and (select count(*) from ops_orders) < 200
+          and not exists (select 1 from ops_orders where id = ${data.id}) as ok
+      ),
+      updated_stock as (
+        update ops_stock s
+        set on_hand = s.on_hand - l.qty
+        from locked l, availability a
+        where a.ok and s.sku = l.sku
+        returning s.sku
+      ),
+      inserted as (
+        insert into ops_orders (id, city, items, gift_wrap, promo_on, total, cost, status)
+        select
+          ${data.id},
+          ${data.city},
+          ${JSON.stringify(data.items)},
+          ${data.giftWrap},
+          ${pricing.promoOn},
+          ${pricing.total},
+          ${cost},
+          'new'
+        where (select ok from availability)
+          and (select count(*) from updated_stock) = (select count(*) from requested)
+        on conflict (id) do nothing
+        returning id
+      )
+      select id from inserted
+    `;
+    if (!inserted.length) {
+      const duplicate = await sql<{ id: string }>`select id from ops_orders where id = ${data.id} limit 1`;
+      if (duplicate.length) return { ok: true as const, id: data.id, duplicate: true };
+      const count = await sql<{ count: number }>`select count(*)::int as count from ops_orders`;
+      if ((Number(count[0]?.count) || 0) >= 200) return { ok: false as const, reason: "inbox_full" };
+      return { ok: false as const, reason: "out_of_stock" };
+    }
+
     const token = resolveToken();
     const chatId = await storedChatId();
     if (token && chatId) {
-      const lines = data.items.map((i) => `${i.slug} ${i.sizeId}×${i.qty}`).join(", ");
+      const orderLines = data.items.map((item) => `${item.slug} ${item.sizeId}×${item.qty}`).join(", ");
       const sent = await sendTelegram(
         token,
         chatId,
-        `حجز جديد ${data.id}\n${data.city}\n${lines}\n${data.total} ر.س`,
+        `حجز جديد ${data.id}\\n${data.city}\\n${orderLines}\\n${pricing.total} ر.س`,
       );
       if (sent.ok) {
         await sql`update ops_orders set telegram_sent = true where id = ${data.id}`;
@@ -394,6 +462,28 @@ export const updateOrder = createServerFn({ method: "POST" })
     assertOpsAccess(data.auth);
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
+    await sql`
+      with expired as materialized (
+        update ops_orders
+        set status = 'cancelled'
+        where paid = false
+          and status = 'new'
+          and created_at < now() - interval '24 hours'
+        returning items
+      ),
+      requested as materialized (
+        select
+          (line->>'slug') || ':' || (line->>'sizeId') as sku,
+          sum((line->>'qty')::int)::int as qty
+        from expired,
+          lateral jsonb_array_elements(expired.items::jsonb) as lines(line)
+        group by 1
+      )
+      update ops_stock s
+      set on_hand = s.on_hand + r.qty
+      from requested r
+      where s.sku = r.sku
+    `;
     const rows = await sql<OrderRow>`
       select id, city, items, gift_wrap, promo_on, total, cost, shipping_cost,
              status, carrier, tracking, telegram_sent, paid, payment_ref, created_at::text as created_at
@@ -413,22 +503,57 @@ export const updateOrder = createServerFn({ method: "POST" })
         ? courierRate(carrier, current.city)
         : Number(current.shipping_cost) || 0;
 
-    await sql`
-      update ops_orders
-      set status = ${status},
+    const updated = await sql<{ id: string; restocked: number }>`
+      with order_lock as materialized (
+        select pg_advisory_xact_lock(hashtext(${data.id})::bigint)
+      ),
+      current_order as materialized (
+        select status, paid, items
+        from ops_orders, order_lock
+        where id = ${data.id}
+        for update
+      ),
+      requested as materialized (
+        select
+          (line->>'slug') || ':' || (line->>'sizeId') as sku,
+          sum((line->>'qty')::int)::int as qty
+        from current_order,
+          lateral jsonb_array_elements(current_order.items::jsonb) as lines(line)
+        group by 1
+      ),
+      changed as (
+        update ops_orders
+        set
+          status = ${status},
           carrier = ${carrier},
           tracking = ${tracking},
           telegram_sent = ${telegramSent},
           paid = ${paid},
           payment_ref = ${paymentRef},
           shipping_cost = ${shippingCost}
-      where id = ${data.id}
+        where id = ${data.id}
+          and exists (select 1 from current_order)
+        returning id
+      ),
+      restored as (
+        update ops_stock s
+        set on_hand = s.on_hand + r.qty
+        from requested r, current_order co, changed ch
+        where ${status} = 'cancelled'
+          and co.status not in ('cancelled', 'shipped', 'delivered')
+          and co.paid = false
+          and ${paid} = false
+          and s.sku = r.sku
+        returning s.sku
+      )
+      select id, (select count(*)::int from restored) as restocked from changed
     `;
+    if (!updated.length) return { ok: false as const, reason: "missing" };
     const justPaid = paid && !current.paid;
     if (justPaid) {
       void notifyProfitPing(data.id, (Number(current.total) || 0) * 100);
     }
-    return { ok: true as const };
+    return { ok: true as const, restocked: (updated[0].restocked ?? 0) > 0 };
   });
 
 export const restockItems = createServerFn({ method: "POST" })
@@ -451,8 +576,9 @@ export const restockItems = createServerFn({ method: "POST" })
 export const notifyTelegram = createServerFn({ method: "POST" })
   .validator((data: unknown) => TelegramZ.parse(data))
   .handler(async ({ data }) => {
-    const token = resolveToken(data.token);
-    const chatId = data.chatId?.trim() || (await storedChatId());
+    assertOpsAccess(data.auth);
+    const token = resolveToken();
+    const chatId = await storedChatId();
     if (!token) return { ok: false as const, reason: "missing_token" };
     if (!chatId) return { ok: false as const, reason: "missing_chat" };
     try {
@@ -523,10 +649,17 @@ const MoyasarPkZ = z
   .regex(/^pk_(test|live)_[A-Za-z0-9]+$/);
 
 export const getMadaKey = createServerFn({ method: "GET" }).handler(async () => {
+  const secretConfigured = Boolean(secret("MOYASAR_SECRET_KEY"));
   const { getSql } = await import("@/lib/db");
   const sql = await getSql();
   const rows = await sql<{ v: string }>`select v from ops_settings where k = ${"moyasar_pk"}`;
-  return { pk: rows[0]?.v ?? "" };
+  const pk = rows[0]?.v ?? "";
+  const publishableKeyValid = MoyasarPkZ.safeParse(pk).success;
+  return {
+    pk: publishableKeyValid ? pk : "",
+    enabled: secretConfigured && publishableKeyValid,
+    reason: !secretConfigured ? "verification_not_configured" : !publishableKeyValid ? "publishable_key_missing" : "",
+  };
 });
 
 export const saveMadaKey = createServerFn({ method: "POST" })
@@ -554,7 +687,7 @@ export const confirmMadaPayment = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
     z
       .object({
-        orderId: z.string().regex(/^LY-\d{4}$/),
+        orderId: OrderIdZ,
         paymentId: z.string().min(8).max(80),
         amount: z.number().int().min(100).max(20_000_000),
       })
@@ -563,34 +696,87 @@ export const confirmMadaPayment = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { getSql } = await import("@/lib/db");
     const sql = await getSql();
-    const rows = await sql<{ id: string; total: number; paid: boolean }>`
-      select id, total, paid from ops_orders where id = ${data.orderId}
+    const rows = await sql<{ id: string; total: number; paid: boolean; payment_ref: string }>`
+      select id, total, paid, payment_ref from ops_orders where id = ${data.orderId}
     `;
     const order = rows[0];
     if (!order) return { ok: false as const, reason: "missing" };
 
-    const sk = secret("MOYASAR_SECRET_KEY");
-    if (sk) {
-      try {
-        const res = await fetch(`https://api.moyasar.com/v1/payments/${data.paymentId}`, {
-          headers: { Authorization: `Basic ${Buffer.from(`${sk}:`).toString("base64")}` },
-        });
-        const body = (await res.json()) as { status?: string; amount?: number; currency?: string };
-        if (body.status !== "paid" || body.currency !== "SAR" || Number(body.amount) !== data.amount) {
-          return { ok: false as const, reason: "unpaid" };
-        }
-      } catch {
-        return { ok: false as const, reason: "network" };
-      }
+    const expectedAmount = expectedMoyasarAmountHalalas(order.total);
+    if (expectedAmount === null) return { ok: false as const, reason: "bad_order_total" };
+    if (data.amount !== expectedAmount) return { ok: false as const, reason: "amount_mismatch" };
+
+    const secretKey = secret("MOYASAR_SECRET_KEY");
+    if (!secretKey) {
+      return { ok: false as const, reason: "payment_verification_not_configured" };
     }
 
-    await sql`
+    let response: Response;
+    try {
+      response = await fetch(
+        `https://api.moyasar.com/v1/payments/${encodeURIComponent(data.paymentId)}`,
+        {
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${secretKey}:`).toString("base64")}`,
+          },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+    } catch {
+      return { ok: false as const, reason: "network" };
+    }
+    if (!response.ok) return { ok: false as const, reason: "payment_lookup_failed" };
+
+    let payment: unknown;
+    try {
+      payment = await response.json();
+    } catch {
+      return { ok: false as const, reason: "invalid_payment_response" };
+    }
+    if (!isVerifiedMoyasarPayment(payment, data.paymentId, expectedAmount)) {
+      return { ok: false as const, reason: "payment_mismatch" };
+    }
+
+    // One payment ID may be assigned to only one order. The transaction-scoped
+    // advisory lock makes the duplicate check + assignment atomic across requests.
+    const updated = await sql<{ id: string }>`
+      with payment_lock as materialized (
+        select pg_advisory_xact_lock(hashtext(${data.paymentId})::bigint)
+      ),
+      existing as materialized (
+        select id
+        from ops_orders, payment_lock
+        where payment_ref = ${data.paymentId}
+          and id <> ${data.orderId}
+        limit 1
+      )
       update ops_orders
-      set paid = ${true}, payment_ref = ${data.paymentId}
+      set paid = true, payment_ref = ${data.paymentId}
       where id = ${data.orderId}
+        and paid = false
+        and not exists (select 1 from existing)
+      returning id
     `;
-    void notifyProfitPing(data.orderId, data.amount);
-    return { ok: true as const, verified: Boolean(sk) };
+    if (updated.length === 1) {
+      void notifyProfitPing(data.orderId, expectedAmount);
+      return { ok: true as const, verified: true };
+    }
+
+    const current = await sql<{ paid: boolean; payment_ref: string }>`
+      select paid, payment_ref from ops_orders where id = ${data.orderId}
+    `;
+    const duplicate = await sql<{ id: string }>`
+      select id from ops_orders
+      where payment_ref = ${data.paymentId} and id <> ${data.orderId}
+      limit 1
+    `;
+    if (duplicate.length) return { ok: false as const, reason: "payment_already_used" };
+    if (current[0]?.paid && current[0]?.payment_ref === data.paymentId) {
+      return { ok: true as const, verified: true, alreadyPaid: true };
+    }
+    if (current[0]?.paid) return { ok: false as const, reason: "already_paid" };
+    return { ok: false as const, reason: "payment_not_assigned" };
   });
 
 export const verifyOpsPasscode = createServerFn({ method: "POST" })
